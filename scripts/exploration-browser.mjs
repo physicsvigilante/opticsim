@@ -209,6 +209,43 @@ try{
  assert.ok(qualified.results.some(x=>x.status==='qualified'));
  assert.ok(qualified.comparison.entries.every(x=>x.comparison==='not-comparable'));
  check('Circular dielectric works through the same UI and approximation qualifications prevent unqualified deltas');
+ // Gate 1 PR 2 (F6 + F7a): v40 beam-splitter starter auto-selects explore-1 beam-splitter-interactions
+ // without renumbering, downloads compact v40 full & focused contexts, and compares transmissionRatio edit.
+ await selectExample('v40-beam-splitter-bench');
+ const v40Ctx=await context('v40-splitter-context','Change only BS1 transmissionRatio to 0.7 and compare beam-splitter interactions.');
+ assert.equal(v40Ctx.baseline.scene.schemaVersion,40);
+ assert.deepEqual(v40Ctx.baseline.observables.map(o=>[o.id,o.kind,o.componentId]),[
+  ['explore-0','source-emissions','S1'],
+  ['explore-1','beam-splitter-interactions','BS1'],
+  ['explore-2','mirror-reflections','M1'],
+  ['explore-3','detector-crossings','D1'],
+  ['explore-4','detector-crossings','D2']
+ ]);
+ assert.equal(Object.hasOwn(v40Ctx.authoring,'composition'),false);
+ assert.equal(Object.hasOwn(v40Ctx.qualifiedStructure,'upgrade'),false);
+ assert.doesNotMatch(v40Ctx.responseContract.patch,/upgradeToSchemaVersion/);
+ assert.ok(Buffer.byteLength(JSON.stringify(v40Ctx))<40000);
+ const v40FocusedDir=join(out,'v40-splitter-focused-context');await mkdir(v40FocusedDir);
+ await cdp.send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:v40FocusedDir});
+ await click('explore-focused-context');
+ await until(state,s=>s.workStatus.startsWith('Focused context downloaded'),'v40 focused context download');
+ const v40Focused=await until(async()=>{
+  try{return JSON.parse(await readFile(join(v40FocusedDir,'opticsim-exploration-focused-context.json'),'utf8'));}
+  catch{return null;}
+ },Boolean,'v40 focused context file');
+ assert.equal(v40Focused.contextProfile,'focused-existing-components-v1');
+ assert.equal(v40Focused.responseContract.expectedIntegritySha256,v40Ctx.responseContract.expectedIntegritySha256);
+ assert.ok(Object.hasOwn(v40Focused.observables.kinds,'beam-splitter-interactions'));
+ assert.equal(Object.hasOwn(v40Focused.observables.kinds,'ideal-image'),false);
+ await inspect(packet(v40Ctx,{action:'revise',patch:{changes:[{id:'BS1',section:'parameters',key:'transmissionRatio',value:0.7}]}}));
+ await apply();assert.equal(await js("document.getElementById('BS1-transmissionRatio').value"),'0.7');
+ await capture('Higher transmission ratio',2);await click('explore-compare');
+ const v40Cmp=await until(state,s=>s.comparison?.scenarioLabel==='Higher transmission ratio','v40 splitter comparison');
+ const bsCmp=v40Cmp.comparison.entries.find(r=>r.id==='explore-1'&&r.kind==='beam-splitter-interactions');
+ assert.equal(bsCmp.comparison,'sampled-native-comparison');
+ assert.ok(Number.isInteger(bsCmp.baselineValue)&&bsCmp.baselineValue>0);
+ assert.equal(bsCmp.delta,0);
+ check('v40 beam-splitter starter auto-selects explore-1 beam-splitter-interactions, downloads compact v40 full & focused contexts, and compares transmissionRatio edit cleanly',{v40FullBytes:Buffer.byteLength(JSON.stringify(v40Ctx)),v40FocusedBytes:Buffer.byteLength(JSON.stringify(v40Focused)),bsInteractions:bsCmp.baselineValue});
  await cdp.send('Emulation.setDeviceMetricsOverride',{width:600,height:900,deviceScaleFactor:1,mobile:false});await completed();
  const narrow=await js("(()=>{const r=document.getElementById('exploration-panel').getBoundingClientRect(),p=document.getElementById('explore-proposal').getBoundingClientRect();return {width:innerWidth,right:r.right,left:r.left,proposalRight:p.right};})()");
  assert.ok(narrow.left>=0&&narrow.right<=narrow.width+1&&narrow.proposalRight<=narrow.width+1);check('Proposal editor and scenario panel fit narrow screens',narrow);await shot('dielectric-narrow');
