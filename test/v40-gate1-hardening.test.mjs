@@ -4,7 +4,8 @@ import { createRequire } from 'node:module';
 import { prepareScene } from '../src/authoring.js';
 import { evaluateDocument } from '../scripts/author-scene.mjs';
 import { evaluateObservables } from '../src/observables.js';
-import { componentTangentCircles, rayNearTangentCircle } from '../src/native-bench-common.js';
+import { componentTangentCircles, installBenchEndpointAudit, rayNearTangentCircle } from '../src/native-bench-common.js';
+import { mirrorEndpoints } from '../src/contract.js';
 import { buildOpticalBenchNativeWitness, runOpticalBenchNativeWitness } from '../src/optical-bench-witness.js';
 import { createQualifiedBundle, initialQualification } from '../src/qualification.js';
 import { runParameterSweep } from '../src/parameter-sweep.js';
@@ -42,15 +43,75 @@ test('Gate 1 F1: v40 physical-arc and struck-face tangency eliminates phantom-ci
   assert.equal(lensMissRun.summary.executionPassed, true);
   assert.equal(lensMissRun.summary.observations.v40EndpointsVerified, true);
 
-  // 3. Admission & runtime: meniscus lens clean front-arc hit whose line is tangent to the absent portion of the back-arc circle.
-  const meniscus = prepareScene(v40([
-    { id: 'S1', type: 'point-source', parameters: { x: -40, y: 0, brightness: 0.5 }, emission: { mode: 'single-ray', directionDeg: 0 } },
-    { id: 'L1', type: 'spherical-lens', parameters: { x: 50, y: 0, apertureHeight: 20, centerThickness: 6, frontRadius: 40, backRadius: -30, insideIndex: 1.5, outsideIndex: 1, partialReflection: false } },
-    { id: 'D1', type: 'ray-detector', parameters: { x: 120, y: 0, orientationDeg: 90, length: 40 } }
-  ]));
-  const menRun = evaluateDocument(meniscus.document, core, [{ id: 'd1', kind: 'detector-crossings', componentId: 'D1' }]);
-  assert.equal(menRun.summary.executionPassed, true);
-  assert.equal(menRun.summary.observations.v40EndpointsVerified, true);
+  // 3. Discriminating struck-face hook regressions (isolated installBenchEndpointAudit hooks separating onRayIncident vs auditRayState):
+  //    Flat-front concave-back lens: x=0, y=0, ap=30, d=4, frontRadius=null, backRadius=-20.
+  //    Back generating circle C=(22, 0), R=20, retained physical arc on the left (apex (2, 0)).
+  //    At flat front face hit F=(-2, 5), direction d=(-0.3997649335943225, 0.9166176944988172) has:
+  //      ahead = -14.177446878757827 < 0, perp = 20.000000000000004 (within 0.01 mm of R=20),
+  //      and its backward foot pClosest = (3.6676461100236573, -7.9952986718864505) lies ON the retained physical back arc!
+  const flatConcaveDoc = prepareScene(v40([
+    { id: 'S1', type: 'point-source', parameters: { x: -30, y: 0, brightness: 0.5 }, emission: { mode: 'single-ray', directionDeg: 0 } },
+    { id: 'L1', type: 'spherical-lens', parameters: { x: 0, y: 0, apertureHeight: 30, centerThickness: 4, frontRadius: null, backRadius: -20, insideIndex: 1.5, outsideIndex: 1, partialReflection: false } }
+  ])).document;
+  const dBackTangent = { x: -0.3997649335943225, y: 0.9166176944988172 };
+  const hitFlatNative = { x: -2, y: -5 }; // y-down native coords for F=(-2, 5)
+  const hitBackArcNative = { x: 3.6676461100236573, y: 7.9952986718864505 }; // y-down native coords for (3.6676..., -7.9953...)
+  const makeAuditHarness = (onIncidentImpl) => {
+    const mockLens = { onRayIncident: onIncidentImpl };
+    const mockSrc = { onSimulationStart: () => ({ newRays: [] }) };
+    const scene = { objs: [mockSrc, mockLens] };
+    const idMap = new Map([['S1', 0], ['L1', 1]]);
+    const audit = installBenchEndpointAudit(flatConcaveDoc, scene, idMap, mirrorEndpoints, {
+      versionTag: 'v40',
+      key: 'v40EndpointsVerified',
+      isRedirector: c => c.type === 'spherical-lens',
+      physicalArcOnly: true
+    });
+    return { mockLens, audit };
+  };
+  const nativeRayAt = (originYUp, dirYUp) => ({
+    p1: { x: originYUp.x, y: -originYUp.y },
+    p2: { x: originYUp.x + dirYUp.x, y: -(originYUp.y + dirYUp.y) }
+  });
+
+  // 3a. Discriminates onRayIncident unstruck-face filter: ray hitting FLAT face F=(-2,5) whose line is backward-tangent
+  //     to the unstruck back-arc (absorbed so auditRayState is not invoked). Fails if the onRayIncident face filter is removed!
+  {
+    const { mockLens, audit } = makeAuditHarness(() => ({ isAbsorbed: true }));
+    mockLens.onRayIncident(nativeRayAt({ x: -2, y: 5 }, dBackTangent), 0, hitFlatNative);
+    assert.equal(audit.finish(), null);
+  }
+
+  // 3b. Discriminates auditRayState outgoing sameCurvedFace check: safe normal-incidence hit at FLAT face F=(-2,5)
+  //     producing outgoing reflected ray along dBackTangent (allowBehind=false -> null; reverting to broad sameBody fails!).
+  {
+    const { mockLens, audit } = makeAuditHarness((ray) => {
+      const out = nativeRayAt({ x: -2, y: 5 }, dBackTangent);
+      ray.p1 = out.p1;
+      ray.p2 = out.p2;
+      return {};
+    });
+    mockLens.onRayIncident(nativeRayAt({ x: -10, y: 5 }, { x: 1, y: 0 }), 0, hitFlatNative);
+    assert.equal(audit.finish(), null);
+  }
+
+  // 3c. Positive refusal controls on the STRUCK curved back-arc at (3.6676..., -7.9953...):
+  //     BOTH onRayIncident AND outgoing auditRayState MUST fail closed when the struck curved face is grazed!
+  {
+    const { mockLens, audit } = makeAuditHarness(() => ({ isAbsorbed: true }));
+    mockLens.onRayIncident(nativeRayAt({ x: 3.6676461100236573, y: -7.9952986718864505 }, dBackTangent), 0, hitBackArcNative);
+    assert.match(audit.finish() || '', /within 0\.01 mm of tangency/);
+  }
+  {
+    const { mockLens, audit } = makeAuditHarness((ray) => {
+      const out = nativeRayAt({ x: 3.6676461100236573, y: -7.9952986718864505 }, dBackTangent);
+      ray.p1 = out.p1;
+      ray.p2 = out.p2;
+      return {};
+    });
+    mockLens.onRayIncident(nativeRayAt({ x: 10, y: -7.9952986718864505 }, { x: -1, y: 0 }), 0, hitBackArcNative);
+    assert.match(audit.finish() || '', /within 0\.01 mm of tangency/);
+  }
 
   // 4. Runtime reflected ray passing 40 mm above spherical-lens and 40 mm above circular-arc-mirror -> both complete cleanly.
   const rtLens = prepareScene(v40([
@@ -73,16 +134,16 @@ test('Gate 1 F1: v40 physical-arc and struck-face tangency eliminates phantom-ci
   assert.equal(rtArcRun.summary.executionPassed, true);
   assert.equal(rtArcRun.summary.observations.v40EndpointsVerified, true);
 
-  // 5. Outgoing-state audit (src/native-bench-common.js:816-829): flat-front plano-convex lens hit at front flat face
-  //    or curved-front hit with steep outgoing ray must NOT falsely trigger allowBehind=true on the unstruck curved face.
-  const planoConvex = prepareScene(v40([
-    { id: 'S1', type: 'point-source', parameters: { x: 0, y: 8, brightness: 0.5 }, emission: { mode: 'single-ray', directionDeg: 0 } },
-    { id: 'L1', type: 'spherical-lens', parameters: { x: 50, y: 0, apertureHeight: 20, centerThickness: 6, frontRadius: null, backRadius: 30, insideIndex: 1.5, outsideIndex: 1, partialReflection: false } },
-    { id: 'D1', type: 'ray-detector', parameters: { x: 100, y: 0, orientationDeg: 90, length: 40 } }
+  // 5. Real native v40 trace through flat-front concave-back lens where an oblique refracted ray crosses from back-arc
+  //    to flat-front and exits cleanly without false tangency refusal on either face:
+  const flatConcaveNative = prepareScene(v40([
+    { id: 'S1', type: 'point-source', parameters: { x: 20, y: -12, brightness: 0.5 }, emission: { mode: 'single-ray', directionDeg: 145 } },
+    { id: 'L1', type: 'spherical-lens', parameters: { x: 0, y: 0, apertureHeight: 30, centerThickness: 4, frontRadius: null, backRadius: -20, insideIndex: 1.5, outsideIndex: 1, partialReflection: false } },
+    { id: 'D1', type: 'ray-detector', parameters: { x: -20, y: 0, orientationDeg: 90, length: 60 } }
   ]));
-  const pcRun = evaluateDocument(planoConvex.document, core, [{ id: 'd1', kind: 'detector-crossings', componentId: 'D1' }]);
-  assert.equal(pcRun.summary.executionPassed, true);
-  assert.equal(pcRun.summary.observations.v40EndpointsVerified, true);
+  const fcRun = evaluateDocument(flatConcaveNative.document, core, [{ id: 'd1', kind: 'detector-crossings', componentId: 'D1' }]);
+  assert.equal(fcRun.summary.executionPassed, true);
+  assert.equal(fcRun.summary.observations.v40EndpointsVerified, true);
 
   // 6. Real physical-arc tangency controls MUST STILL BE REJECTED at admission and runtime:
   //    (a) Vertical ray grazing physical circular-arc-mirror vertex (100, 0) within 0.005 mm:
@@ -295,6 +356,25 @@ test('Gate 1 F2: v40 prepareScene and witness-optical-bench accept valid rayDens
   assert.throws(() => prepareScene(v40([
     { id: 'S1', type: 'point-source', parameters: { x: 0, y: 0, brightness: 0.5 }, emission: { mode: 'single-ray', directionDeg: 0 } }
   ], { rayDensity: '0.5' })), /Expected a finite rayDensity/);
+
+  // Density-dependent parallel-beam admission checks (default-valid brightness=0.2 rejects at explicit rayDensity=0.1;
+  // width=10, brightness=0.04 rejects at rayDensity=0.05 half-sample threshold and admits at default density=0.2):
+  assert.doesNotThrow(() => prepareScene(v40([
+    { id: 'B1', type: 'parallel-beam', parameters: { x: -50, y: 0, width: 10, directionDeg: 0, brightness: 0.2 } },
+    { id: 'D1', type: 'ray-detector', parameters: { x: 50, y: 0, orientationDeg: 90, length: 40 } }
+  ])));
+  assert.throws(() => prepareScene(v40([
+    { id: 'B1', type: 'parallel-beam', parameters: { x: -50, y: 0, width: 10, directionDeg: 0, brightness: 0.2 } },
+    { id: 'D1', type: 'ray-detector', parameters: { x: 50, y: 0, orientationDeg: 90, length: 40 } }
+  ], { rayDensity: 0.1 })), /Beam brightness must not exceed ray density/);
+  assert.doesNotThrow(() => prepareScene(v40([
+    { id: 'B1', type: 'parallel-beam', parameters: { x: -50, y: 0, width: 10, directionDeg: 0, brightness: 0.04 } },
+    { id: 'D1', type: 'ray-detector', parameters: { x: 50, y: 0, orientationDeg: 90, length: 40 } }
+  ])));
+  assert.throws(() => prepareScene(v40([
+    { id: 'B1', type: 'parallel-beam', parameters: { x: -50, y: 0, width: 10, directionDeg: 0, brightness: 0.04 } },
+    { id: 'D1', type: 'ray-detector', parameters: { x: 50, y: 0, orientationDeg: 90, length: 40 } }
+  ], { rayDensity: 0.05 })), /half-integer threshold/);
 
   // End-to-end witness bridge with explicit rayDensity override:
   const stack = {

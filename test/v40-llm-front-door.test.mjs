@@ -655,6 +655,6 @@ test('v40 LLM front door DX: slim workflow-capabilities, self-contained bench-ca
   assert.match(bench.components.curvedMirrors.types['ideal-curved-mirror'].note,/symmetrically two-sided with identical focal sign on front and back faces/);
   assert.match(bench.components.curvedMirrors.types['circular-arc-mirror'].note,/exact >= 0\.01 mm arc clearance/);
   assert.match(bench.safeguards.join(' '),/ordinary unblocked finite slabs, prisms, and lenses routinely generate faint Fresnel branches/);
-  assert.match(bench.safeguards.join(' '),/index-matched neutral body/);
+  assert.match(bench.safeguards.join(' '),/isolated ambient-index-matched body.*touching\/cemented dielectric groups/);
   assert.match(angularDrill.contract.querySchemas['branch-angles'].note,/for reduced angular facts/);
 });
