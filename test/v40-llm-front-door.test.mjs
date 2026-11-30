@@ -643,13 +643,18 @@ test('v40 LLM front door DX: slim workflow-capabilities, self-contained bench-ca
     {requestId:'hits',kind:'detector-crossings',componentId:'D1',rule:'sole-compatible-authored-component'}
   ]);
 
-  // 8. Curved-mirror sign/vertex & exact arc vs ideal-curved-mirror dielectric clearance wording + reduced-facts branch note
+  // 8. Curved-mirror sign/vertex, exact arc & ideal-curved-mirror finite-segment clearance, two-sided ideal mirror note, rayDensity & Fresnel safeguards
+  assert.ok(bench.optionalRequestFields.includes('rayDensity'));
+  assert.deepEqual(bench.rayDensity.range,[0.048,1]);
   assert.match(bench.components.curvedMirrors.note,/positive focalLength\/radius is concave.*negative is convex/);
   assert.match(bench.components.curvedMirrors.note,/apertureHeight\/2 < 0\.99\*\|radius\|/);
   assert.match(bench.components.curvedMirrors.note,/exact >= 0\.01 mm arc clearance against emitters, finite segments, parallel beams, opaque circles, and non-silvered finite dielectrics/);
   assert.match(bench.components.curvedMirrors.note,/exact against the conservative AABB for spherical-lens; otherwise exact against the physical body/);
-  assert.match(bench.components.curvedMirrors.note,/ideal-curved-mirror enforces a half-aperture bounding disk of radius apertureHeight\/2/);
+  assert.match(bench.components.curvedMirrors.note,/ideal-curved-mirror uses exact >= 0\.01 mm finite-segment clearance/);
   assert.match(bench.components.curvedMirrors.types['ideal-curved-mirror'].note,/positive focalLength concave/);
+  assert.match(bench.components.curvedMirrors.types['ideal-curved-mirror'].note,/symmetrically two-sided with identical focal sign on front and back faces/);
   assert.match(bench.components.curvedMirrors.types['circular-arc-mirror'].note,/exact >= 0\.01 mm arc clearance/);
+  assert.match(bench.safeguards.join(' '),/ordinary unblocked finite slabs, prisms, and lenses routinely generate faint Fresnel branches/);
+  assert.match(bench.safeguards.join(' '),/isolated ambient-index-matched body.*touching\/cemented dielectric groups/);
   assert.match(angularDrill.contract.querySchemas['branch-angles'].note,/for reduced angular facts/);
 });

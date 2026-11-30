@@ -144,6 +144,27 @@ export function validateNativeOpticalBenchV40(components,backgroundIndex,rayDens
         fail(path,'Parallel emitter must lie completely outside every dielectric body by at least 0.01 mm ('+body.id+').','UNSUPPORTED_SCOPE');
   }
 
+function circularArcMirrorExtents(c){
+  const pts=curvedPoints(c);
+  if(c.type!=='circular-arc-mirror')return pts;
+  const p=c.parameters,{n}=curvedFrame(p);
+  const center={x:p.x+p.radius*n.x,y:p.y+p.radius*n.y},radius=Math.abs(p.radius);
+  const sgn=Math.sign(p.radius),uVertex={x:-sgn*n.x,y:-sgn*n.y};
+  const halfAngle=Math.asin(Math.min(1,p.apertureHeight/(2*radius)));
+  const cardinals=[
+    {x:center.x+radius,y:center.y},{x:center.x-radius,y:center.y},
+    {x:center.x,y:center.y+radius},{x:center.x,y:center.y-radius}
+  ];
+  for(const q of cardinals){
+    const uQ={x:(q.x-center.x)/radius,y:(q.y-center.y)/radius};
+    const angle=Math.atan2(Math.abs(cross(uVertex,uQ)),dot(uVertex,uQ));
+    if(angle<=halfAngle+1e-12)pts.push(q);
+  }
+  return pts;
+}
+
+const segmentsTooClose=(a,b,clearance)=>segmentsIntersect(a,b)||separatedSegmentDistance(a,b)<clearance;
+
   // Curved mirrors (>= 0.01 mm clearance from emitters, bodies, and each other).
   const curveDisks=[];
   for(const [index,c] of components.entries()){
@@ -151,23 +172,35 @@ export function validateNativeOpticalBenchV40(components,backgroundIndex,rayDens
     const p=c.parameters,cPath=`${path}[${index}].parameters`;
     if(c.type==='circular-arc-mirror'&&(Math.abs(p.radius)<2||p.apertureHeight/2>=Math.abs(p.radius)*0.99))
       fail(cPath,'Circular minor arc needs |radius| >= 2 mm and half-aperture < 0.99 |radius|.','UNSUPPORTED_SCOPE');
-    const pts=curvedPoints(c);
-    if(pts.some(q=>!allowedCoord(q.x,q.y)))
+    const pts=curvedPoints(c),seg=[pts[0],pts[1]];
+    const extents=c.type==='circular-arc-mirror'?circularArcMirrorExtents(c):pts;
+    if(extents.some(q=>!allowedCoord(q.x,q.y)))
       fail(cPath,'Derived curved-mirror points exceed coordinate bounds.','UNSUPPORTED_SCOPE');
-    const disk={id:c.id,comp:c,center:{x:p.x,y:p.y},radius:Math.hypot(pts[0].x-p.x,pts[0].y-p.y)};
-    for(const other of curveDisks)
-      if(Math.hypot(other.center.x-disk.center.x,other.center.y-disk.center.y)<other.radius+disk.radius+OPTICAL_BENCH_V40_CLEARANCE_MM)
-        fail(path,'Curved aperture bounding disks must be separated by at least 0.01 mm ('+other.id+' and '+disk.id+').','UNSUPPORTED_SCOPE');
+    const disk={id:c.id,comp:c,seg,center:{x:p.x,y:p.y},radius:Math.hypot(pts[0].x-p.x,pts[0].y-p.y)};
+    for(const other of curveDisks){
+      if(other.comp.type==='circular-arc-mirror'&&c.type==='circular-arc-mirror'){
+        if(Math.hypot(other.center.x-disk.center.x,other.center.y-disk.center.y)<other.radius+disk.radius+OPTICAL_BENCH_V40_CLEARANCE_MM)
+          fail(path,'Curved aperture bounding disks must be separated by at least 0.01 mm ('+other.id+' and '+disk.id+').','UNSUPPORTED_SCOPE');
+      }else if(other.comp.type==='ideal-curved-mirror'&&c.type==='ideal-curved-mirror'){
+        if(segmentsTooClose(other.seg,disk.seg,OPTICAL_BENCH_V40_CLEARANCE_MM))
+          fail(path,'Ideal curved mirrors must be separated by at least 0.01 mm ('+other.id+' and '+disk.id+').','UNSUPPORTED_SCOPE');
+      }else{
+        const idealSeg=c.type==='ideal-curved-mirror'?disk.seg:other.seg;
+        const arcComp=c.type==='circular-arc-mirror'?c:other.comp;
+        if(!segmentOutsideCircularArcMirror(idealSeg,arcComp,OPTICAL_BENCH_V40_CLEARANCE_MM))
+          fail(path,'Curved mirrors must be separated by at least 0.01 mm ('+other.id+' and '+disk.id+').','UNSUPPORTED_SCOPE');
+      }
+    }
     if(c.type==='circular-arc-mirror'){
       if(points.some(s=>pointCircularArcMirrorDistance(s,c)<OPTICAL_BENCH_V40_CLEARANCE_MM))
         fail(path,'Point source must lie at least 0.01 mm from circular-arc-mirror surface ('+disk.id+').','UNSUPPORTED_SCOPE');
       if(beamSeg&&!segmentOutsideCircularArcMirror(beamSeg,c,OPTICAL_BENCH_V40_CLEARANCE_MM))
         fail(path,'Parallel emitter must lie at least 0.01 mm from circular-arc-mirror surface ('+disk.id+').','UNSUPPORTED_SCOPE');
     }else{
-      if(points.some(s=>Math.hypot(s.x-disk.center.x,s.y-disk.center.y)<disk.radius+OPTICAL_BENCH_V40_CLEARANCE_MM))
-        fail(path,'Point source must lie at least 0.01 mm outside curved aperture bounding disk ('+disk.id+').','UNSUPPORTED_SCOPE');
-      if(beamSeg&&pointSegmentDistance(disk.center,beamSeg)<disk.radius+OPTICAL_BENCH_V40_CLEARANCE_MM)
-        fail(path,'Parallel emitter must lie at least 0.01 mm outside curved aperture bounding disk ('+disk.id+').','UNSUPPORTED_SCOPE');
+      if(points.some(s=>pointSegmentDistance(s,disk.seg)<OPTICAL_BENCH_V40_CLEARANCE_MM))
+        fail(path,'Point source must lie at least 0.01 mm from ideal-curved-mirror surface ('+disk.id+').','UNSUPPORTED_SCOPE');
+      if(beamSeg&&segmentsTooClose(beamSeg,disk.seg,BEAM_CLEARANCE_MM))
+        fail(path,'Parallel emitter must lie at least 0.01 mm from ideal-curved-mirror surface ('+disk.id+').','UNSUPPORTED_SCOPE');
     }
     if(c.type==='circular-arc-mirror'){
       for(const body of bodies)
@@ -175,8 +208,8 @@ export function validateNativeOpticalBenchV40(components,backgroundIndex,rayDens
           fail(path,'Circular-arc-mirror surface must lie outside dielectric body by at least 0.01 mm or silver a coincident curved face ('+body.id+' and '+c.id+').','UNSUPPORTED_SCOPE');
     }else{
       for(const body of bodies)
-        if(!circleOutsideBodyExact(disk,body,OPTICAL_BENCH_V40_CLEARANCE_MM))
-          fail(path,'Curved mirror bounding disk must lie outside dielectric body by at least 0.01 mm ('+body.id+' and '+c.id+').','UNSUPPORTED_SCOPE');
+        if(!segmentOutsideBodyExact(disk.seg,body,OPTICAL_BENCH_V40_CLEARANCE_MM))
+          fail(path,'Ideal curved mirror surface must lie outside dielectric body by at least 0.01 mm ('+body.id+' and '+c.id+').','UNSUPPORTED_SCOPE');
     }
     curveDisks.push(disk);
   }
@@ -201,8 +234,8 @@ export function validateNativeOpticalBenchV40(components,backgroundIndex,rayDens
       if(d.comp.type==='circular-arc-mirror'){
         if(pointCircularArcMirrorDistance(p,d.comp)<p.radius+OPTICAL_BENCH_V40_CLEARANCE_MM)
           fail(path,'opaque circle intersects or approaches circular-arc-mirror within 0.01 mm ('+d.id+' and '+c.id+')','UNSUPPORTED_SCOPE');
-      }else if(Math.hypot(d.center.x-p.x,d.center.y-p.y)<d.radius+p.radius+OPTICAL_BENCH_V40_CLEARANCE_MM){
-        fail(path,'opaque circle overlaps curved mirror bounding disk ('+d.id+' and '+c.id+')','UNSUPPORTED_SCOPE');
+      }else if(pointSegmentDistance(p,d.seg)<p.radius+OPTICAL_BENCH_V40_CLEARANCE_MM){
+        fail(path,'opaque circle intersects or approaches ideal-curved-mirror within 0.01 mm ('+d.id+' and '+c.id+')','UNSUPPORTED_SCOPE');
       }
     }
     let hostBody=null;
@@ -264,8 +297,8 @@ export function validateNativeOpticalBenchV40(components,backgroundIndex,rayDens
         if(d.comp.type==='circular-arc-mirror'){
           if(!segmentOutsideCircularArcMirror(arm,d.comp,OPTICAL_BENCH_V40_CLEARANCE_MM))
             fail(cPath,'finite segment intersects or approaches circular-arc-mirror within 0.01 mm ('+d.id+' and '+c.id+')','UNSUPPORTED_SCOPE');
-        }else if(pointSegmentDistance(d.center,arm)<d.radius+OPTICAL_BENCH_V40_CLEARANCE_MM){
-          fail(cPath,'finite segment enters curved mirror bounding disk ('+d.id+' and '+c.id+')','UNSUPPORTED_SCOPE');
+        }else if(segmentsTooClose(arm,d.seg,OPTICAL_BENCH_V40_CLEARANCE_MM)){
+          fail(cPath,'finite segment intersects or approaches ideal-curved-mirror within 0.01 mm ('+d.id+' and '+c.id+')','UNSUPPORTED_SCOPE');
         }
       }
       for(const circle of circleDisks)
@@ -285,7 +318,7 @@ export function validateNativeOpticalBenchV40(components,backgroundIndex,rayDens
       }
     }
     for(const c of components){
-      for(const tc of componentTangentCircles(c)){
+      for(const tc of componentTangentCircles(c,{physicalArcOnly:true})){
         if(rayNearTangentCircle(origin,dir,tc,OPTICAL_BENCH_V40_CLEARANCE_MM,false)!==false)
           fail(path,'Initial forward ray is within 0.01 mm of tangency to a circular/spherical/arc surface ('+c.id+').','UNSUPPORTED_SCOPE');
       }
@@ -316,7 +349,8 @@ export function installNativeOpticalBenchV40Audit(doc,scene,idMap,mirrorEndpoint
     isRedirector:c=>V40_DIELECTRIC_TYPES.includes(c.type)||isOptical(c),
     isCountedOptical:isOptical,
     extraKey:'v40OpticalIncidentsById',
-    surfaceLabel:'circular/spherical/arc'
+    surfaceLabel:'circular/spherical/arc',
+    physicalArcOnly:true
   });
 
   let guardFault=null;
@@ -454,8 +488,9 @@ export function opticalBenchCapabilities(){
     coordinates:'x-right-y-up',
     lengthUnits:['mm','cm','m'],
     requiredRequestFields:['model','lengthUnit','backgroundIndex','components'],
-    optionalRequestFields:['title','runPolicy','randomSeed'],
+    optionalRequestFields:['title','runPolicy','rayDensity','randomSeed'],
     backgroundIndex:{range:[1,4],rule:'Explicit ambient refractive index preserved across body additions/deletions; every finite dielectric body must use this exact value as its outsideIndex.'},
+    rayDensity:{range:[0.048,1],rule:'Optional explicit native ray-density override (defaults to selected runPolicy.rayDensity).'},
     randomSeed:{default:V40_DEFAULT_RANDOM_SEED,rule:'Deterministic seed passed to pinned PhyDemo Scene.randomSeed; required in canonical saved v40 JSON.'},
     runPolicies:{
       'bench-v40':{rayDensity:0.2,maxRayDepth:V40_MAX_RAY_DEPTH,processedRayLimit:10000,default:true},
@@ -501,9 +536,9 @@ export function opticalBenchCapabilities(){
       'ideal-lens':{count:[0,4],parameters:['x','y','focalLength','apertureHeight'],note:'Vertical thin lens with independent transverse centre y (split lenses at the same x are admitted when vertically separated by >= 0.01 mm); focalLength defined in ambient medium backgroundIndex.'},
       'plane-mirror':{count:[0,4],parameters:['x','y','orientationDeg','length'],note:'May sit >= 0.01 mm clear of other segments/dielectrics, meet another plane-mirror cleanly at a shared non-collinear corner (<= 1e-11 mm, |sin θ| >= 0.05; e.g. corner reflectors, triangular kaleidoscopes, 4-wall boxes), OR sit flush on a physical flat dielectric face (silvered slab, silvered prism, flat-silvered lens/cap, or mirror table) via native PhyDemo mergesWithGlass.'},
       'beam-splitter':{count:[0,2],parameters:['x','y','orientationDeg','length','transmissionRatio'],interiorPlacement:'Must lie strictly outside all finite dielectric bodies (>= 0.01 mm; pinned PhyDemo BeamSplitter does not merge with glass).',note:'Native broadband BeamSplitter (v40 only, filter: false) splitting each incident ray into reflected power (1 - transmissionRatio) and transmitted power transmissionRatio (bounds [0.01, 0.99]). Geometrical ray optics only (classical reflected/transmitted rays and relative powers; no optical phase or wave interference). Must stay >= 0.01 mm clear of all emitters, dielectric bodies, and other finite/curved surfaces (no corner-touching or flush contact). Repeated cavity bounces (e.g. strict on-axis return facing a mirror) or faint transmitted branches (<= 0.01 relative brightness) trigger native PhyDemo truncation (withheld-incomplete).'},
-      curvedMirrors:{groupCount:[0,2],note:'(x, y) is the mirror vertex and normalDeg (y-up degrees) points toward the front reflecting side; positive focalLength/radius is concave (curves toward normalDeg) and negative is convex. circular-arc-mirror requires minor-arc apertureHeight/2 < 0.99*|radius| and uses exact >= 0.01 mm arc clearance against emitters, finite segments, parallel beams, opaque circles, and non-silvered finite dielectrics (exact against the conservative AABB for spherical-lens; otherwise exact against the physical body; and conservative vertex-to-endpoint hypot(h, sag) bounding-disk clearance only against another curved mirror, where h = apertureHeight/2 and sag = h^2 / (|radius| + sqrt(radius^2 - h^2))), OR sits concentric and flush on a curved spherical-lens face, circular-dielectric boundary, or circular-cap-dielectric curved arc via native PhyDemo mergesWithGlass. ideal-curved-mirror enforces a half-aperture bounding disk of radius apertureHeight/2 around (x, y).',types:{
-        'ideal-curved-mirror':{parameters:['x','y','normalDeg','focalLength','apertureHeight'],note:'Ideal Gaussian curved mirror: positive focalLength concave, negative convex; conservative half-aperture (apertureHeight/2) bounding-disk clearance against nearby segments/dielectrics.'},
-        'circular-arc-mirror':{parameters:['x','y','normalDeg','radius','apertureHeight'],note:'Native circular minor arc (spherical aberration included; apertureHeight/2 < 0.99*|radius|): positive radius concave (|radius| >= 2 mm), negative convex; exact >= 0.01 mm arc clearance against emitters, finite segments, opaque circles, and non-silvered dielectrics (exact against the conservative AABB for spherical-lens; otherwise exact against the physical body; conservative hypot(h, sag) bounding-disk clearance against another curved mirror).'}
+      curvedMirrors:{groupCount:[0,2],note:'(x, y) is the mirror vertex and normalDeg (y-up degrees) points toward the front reflecting side; positive focalLength/radius is concave (curves toward normalDeg) and negative is convex. circular-arc-mirror requires minor-arc apertureHeight/2 < 0.99*|radius| (with retained cardinal arc extrema within +/-10000 mm) and uses exact >= 0.01 mm arc clearance against emitters, finite segments, parallel beams, opaque circles, and non-silvered finite dielectrics (exact against the conservative AABB for spherical-lens; otherwise exact against the physical body; and conservative vertex-to-endpoint hypot(h, sag) bounding-disk clearance only against another circular-arc-mirror, where h = apertureHeight/2 and sag = h^2 / (|radius| + sqrt(radius^2 - h^2))), OR sits concentric and flush on a curved spherical-lens face, circular-dielectric boundary, or circular-cap-dielectric curved arc via native PhyDemo mergesWithGlass. ideal-curved-mirror uses exact >= 0.01 mm finite-segment clearance against emitters, parallel beams, finite segments (opaque aperture arms only), opaque circles, exterior dielectric bodies (conservative AABB for spherical-lens), and other curved mirrors (exact segment-to-arc clearance against circular-arc-mirror).',types:{
+        'ideal-curved-mirror':{parameters:['x','y','normalDeg','focalLength','apertureHeight'],note:'Ideal Gaussian curved mirror (pinned PhyDemo IdealMirror): positive focalLength concave, negative convex; symmetrically two-sided with identical focal sign on front and back faces (use circular-arc-mirror whenever physical front/back curvature asymmetry matters). Exterior-only with exact >= 0.01 mm finite-segment clearance.'},
+        'circular-arc-mirror':{parameters:['x','y','normalDeg','radius','apertureHeight'],note:'Native circular minor arc (spherical aberration and physical front/back curvature asymmetry included; apertureHeight/2 < 0.99*|radius|): positive radius concave (|radius| >= 2 mm), negative convex; exact >= 0.01 mm arc clearance against emitters, finite segments, opaque circles, ideal-curved-mirror, and non-silvered dielectrics (exact against the conservative AABB for spherical-lens; otherwise exact against the physical body; conservative hypot(h, sag) bounding-disk clearance against another circular-arc-mirror).'}
       }},
       opaqueStops:{groupCount:[0,2],interiorPlacement:'line-blocker and circle-blocker may lie in the ambient medium OR strictly inside a single circular-dielectric, circular-cap-dielectric, triangular-prism, or polygon-dielectric (>= 0.01 mm from every boundary, face, and vertex; never crossing a boundary; spherical-lens remains exterior-only). finite-aperture must lie strictly outside all finite dielectric bodies (>= 0.01 mm).',types:{
         'line-blocker':{parameters:['x','y','orientationDeg','length']},
@@ -559,8 +594,8 @@ export function opticalBenchCapabilities(){
     ],
     safeguards:[
       'Disjoint finite bodies and >= 0.01 mm surface/endpoint/vertex clearances.',
-      'Observed native endpoint, corner, circular/spherical/arc tangency, near-grazing (|d·n| <= 1e-4), and high-to-low near-critical (|n_i sin(theta) - n_t| <= 1e-6) guards fail closed (v40EndpointsVerified).',
-      'Pinned PhyDemo owns all ray tracing; partialReflection=false explicitly omits Fresnel partial reflections while keeping native TIR. On low-contrast multi-layer stacks or closed spheres, partialReflection=true can emit faint multi-bounce Fresnel rays clipped by PhyDemo brightness truncation (withheld-incomplete).'
+      'Observed native endpoint, corner, retained physical circular/spherical/arc tangency, near-grazing (|d·n| <= 1e-4), and high-to-low near-critical (|n_i sin(theta) - n_t| <= 1e-6) guards fail closed (v40EndpointsVerified).',
+      'Fresnel reflection and measurement availability: with partialReflection=true, ordinary unblocked finite slabs, prisms, and lenses routinely generate faint Fresnel branches that can trigger pinned PhyDemo\'s 0.01 default-mode branch-brightness cutoff (not an accepted measurement-error tolerance), causing qualified measurements to be withheld even when the displayed principal ray looks satisfactory. Fresnel-on runs can still qualify when the actual apparatus and trace satisfy zero truncation and all qualification checks (e.g., when a physically declared absorber terminates faint branches). Use partialReflection=false only when the transmitted-only plus TIR approximation is appropriate to the question and explicitly disclosed (it removes subcritical reflected branches and changes transmitted-power semantics; never silently toggle it, add unstated apparatus, or weaken qualification solely to obtain a passing run). If requested physics requires Fresnel branches and the run withholds, report that limitation. For an isolated ambient-index-matched body (or one whose actual interfaces are all index-matched), use partialReflection=false to avoid spurious upstream floating-point Fresnel truncation; in touching/cemented dielectric groups, equality to ambient alone is insufficient because shared faces with a different-index partner are real Fresnel interfaces and require matching flags—respect the actual adjacent indices, matching flags, and explicitly disclosed approximation policy (reporting the limitation if Fresnel branches are required and qualification withholds).'
     ]
   };
 }
