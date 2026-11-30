@@ -262,7 +262,7 @@ export function inspectAuthoringRequest(request){
   };
   const fanFields=[REFRACTIVE_FAN_MODEL,CURVED_BEAM_MODEL,GUIDE_FAN_MODEL].includes(request?.model)?['rayDensity']:[];
   const isV40=request?.model===OPTICAL_BENCH_V40_MODEL;
-  const v40Fields=isV40?['backgroundIndex','randomSeed']:[];
+  const v40Fields=isV40?['backgroundIndex','randomSeed','rayDensity']:[];
   const requiredTop=['lengthUnit','components',...(isV40?['backgroundIndex']:[])];
   if(!object(request,'$',['lengthUnit','components','title','runPolicy','model',...fanFields,...v40Fields],requiredTop))return issues;
   let scale=null;
@@ -279,6 +279,12 @@ export function inspectAuthoringRequest(request){
   }
   if(isV40&&own(request,'randomSeed')&&!isValidRandomSeed(request.randomSeed))
     issues.push(issue('$.randomSeed','INVALID_VALUE','Expected a nonempty printable seed string (1–64 characters)'));
+  if(isV40&&own(request,'rayDensity')){
+    if(typeof request.rayDensity!=='number'||!Number.isFinite(request.rayDensity))
+      issues.push(issue('$.rayDensity','INVALID_VALUE','Expected a finite rayDensity in ['+SAMPLING_PRESETS.sparse+', 1]'));
+    else if(request.rayDensity<SAMPLING_PRESETS.sparse||request.rayDensity>1)
+      issues.push(issue('$.rayDensity','INVALID_INPUT','rayDensity must be in ['+SAMPLING_PRESETS.sparse+', 1]'));
+  }
   if(own(request,'runPolicy')&&(typeof request.runPolicy!=='string'||!own(policies,request.runPolicy)))
     issues.push(issue('$.runPolicy','UNSUPPORTED_POLICY','Use a run policy exposed by capabilities()'));
   if(own(request,'title')&&(typeof request.title!=='string'||request.title.length>120))

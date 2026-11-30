@@ -653,7 +653,25 @@ export function componentFiniteEndpoints(c,mirrorEndpoints){
   return [];
 }
 
-export function componentTangentCircles(c){
+function pointOnRetainedArc(pt,tc,padMm=0){
+  const rx=pt.x-tc.center.x,ry=pt.y-tc.center.y,rLen=Math.hypot(rx,ry);
+  if(!(rLen>0)||!Number.isFinite(rLen))return null;
+  const angle=Math.atan2(Math.abs(cross(tc.arc.uVertex,{x:rx/rLen,y:ry/rLen})),
+    dot(tc.arc.uVertex,{x:rx/rLen,y:ry/rLen}));
+  if(!Number.isFinite(angle))return null;
+  return angle<=tc.arc.halfAngle+padMm/tc.radius;
+}
+
+function pointMatchesCurvedFace(pt,tc,tol=1e-4){
+  if(tc.cap)return dot(delta(tc.cap.base,pt),tc.cap.u)>1e-5;
+  if(tc.arc){
+    const r=Math.hypot(pt.x-tc.center.x,pt.y-tc.center.y);
+    return Number.isFinite(r)&&Math.abs(r-tc.radius)<=tol&&pointOnRetainedArc(pt,tc,tol)===true;
+  }
+  return true;
+}
+
+export function componentTangentCircles(c,{physicalArcOnly=false}={}){
   const p=c.parameters;
   if(c.type===CIRCULAR_TYPE||c.type===CIRCLE_BLOCKER_TYPE)
     return [{center:{x:p.x,y:p.y},radius:p.radius}];
@@ -663,30 +681,68 @@ export function componentTangentCircles(c){
   }
   if(c.type===SPHERICAL_LENS_TYPE){
     const g=thickLensGeometry(p),circles=[];
-    if(p.frontRadius!==null)circles.push({center:g.frontCenter,radius:Math.abs(p.frontRadius)});
-    if(p.backRadius!==null)circles.push({center:g.backCenter,radius:Math.abs(p.backRadius)});
+    const half=p.apertureHeight/2;
+    if(p.frontRadius!==null){
+      const radius=Math.abs(p.frontRadius);
+      circles.push({
+        center:g.frontCenter,radius,
+        ...(physicalArcOnly?{arc:{uVertex:{x:-Math.sign(p.frontRadius),y:0},halfAngle:Math.asin(Math.min(1,half/radius)),faceId:'front-arc'}}:{})
+      });
+    }
+    if(p.backRadius!==null){
+      const radius=Math.abs(p.backRadius);
+      circles.push({
+        center:g.backCenter,radius,
+        ...(physicalArcOnly?{arc:{uVertex:{x:Math.sign(p.backRadius),y:0},halfAngle:Math.asin(Math.min(1,half/radius)),faceId:'back-arc'}}:{})
+      });
+    }
     return circles;
   }
   if(c.type==='circular-arc-mirror'){
-    const {n}=curvedFrame(p);
-    return [{center:{x:p.x+p.radius*n.x,y:p.y+p.radius*n.y},radius:Math.abs(p.radius)}];
+    const {n}=curvedFrame(p),radius=Math.abs(p.radius),sgn=Math.sign(p.radius);
+    return [{
+      center:{x:p.x+p.radius*n.x,y:p.y+p.radius*n.y},radius,
+      ...(physicalArcOnly?{arc:{uVertex:{x:-sgn*n.x,y:-sgn*n.y},halfAngle:Math.asin(Math.min(1,p.apertureHeight/(2*radius)))}}:{})
+    }];
   }
   return [];
 }
 
 // Shared tangency proximity predicate for full circles/lenses/arcs and circular caps.
-// For circular-cap-dielectric (tc.cap present), restricts tangency to the retained
-// physical arc plus its clearance neighborhood (axial(pClosest) >= -clearance) so rays
+// For circular-cap-dielectric (tc.cap present) or v40 physical-arc circles (tc.arc present),
+// restricts tangency to the retained physical arc plus its clearance neighborhood so rays
 // missing on the absent portion of the generating circle are never falsely flagged.
+// When perp < radius on a retained arc, also checks forward circle intersections so a ray
+// whose perpendicular foot lies slightly outside the arc while intersecting inside is still caught.
 // Returns null on non-finite geometry, true on tangency proximity, false otherwise.
 export function rayNearTangentCircle(origin,dir,tc,clearance,allowBehind=false){
   const offset=delta(origin,tc.center);
   const ahead=dot(offset,dir),perp=Math.abs(cross(offset,dir));
   if(!Number.isFinite(ahead)||!Number.isFinite(perp))return null;
   if(!((allowBehind||ahead>0)&&Math.abs(perp-tc.radius)<clearance))return false;
-  if(!tc.cap)return true;
-  const pClosest={x:origin.x+ahead*dir.x,y:origin.y+ahead*dir.y};
-  return dot(delta(tc.cap.base,pClosest),tc.cap.u)>=-clearance;
+  if(tc.cap){
+    const pClosest={x:origin.x+ahead*dir.x,y:origin.y+ahead*dir.y};
+    return dot(delta(tc.cap.base,pClosest),tc.cap.u)>=-clearance;
+  }
+  if(tc.arc){
+    const pClosest={x:origin.x+ahead*dir.x,y:origin.y+ahead*dir.y};
+    const onClosest=pointOnRetainedArc(pClosest,tc,clearance);
+    if(onClosest===null)return null;
+    if(onClosest)return true;
+    if(perp<tc.radius){
+      const halfChord=Math.sqrt(Math.max(0,tc.radius*tc.radius-perp*perp));
+      for(const s of [-1,1]){
+        const t=ahead+s*halfChord;
+        if(!allowBehind&&!(t>0))continue;
+        const pHit={x:origin.x+t*dir.x,y:origin.y+t*dir.y};
+        const onHit=pointOnRetainedArc(pHit,tc,clearance);
+        if(onHit===null)return null;
+        if(onHit)return true;
+      }
+    }
+    return false;
+  }
+  return true;
 }
 
 export function componentDielectricCorners(c){
@@ -746,7 +802,8 @@ export function installBenchEndpointAudit(doc,scene,idMap,mirrorEndpoints,{
   isCountedOptical=null,
   extraKey=null,
   endpointLabel='finite component endpoint',
-  surfaceLabel='circular/spherical/arc'
+  surfaceLabel='circular/spherical/arc',
+  physicalArcOnly=false
 }){
   let fault=null;
   let checkedStates=0;
@@ -764,7 +821,7 @@ export function installBenchEndpointAudit(doc,scene,idMap,mirrorEndpoints,{
       endpointTargets.push(target);
       endpointById.set(c.id,target);
     }
-    const circles=componentTangentCircles(c);
+    const circles=componentTangentCircles(c,{physicalArcOnly});
     if(circles.length){
       const target={id:c.id,type:c.type,circles};
       circleTargets.push(target);
@@ -816,7 +873,7 @@ export function installBenchEndpointAudit(doc,scene,idMap,mirrorEndpoints,{
     for(const target of circleTargets){
       const sameBody=target.id===sourceCompId;
       for(const tc of target.circles){
-        const sameCurvedFace=sameBody&&(!tc.cap||dot(delta(tc.cap.base,state.origin),tc.cap.u)>1e-5);
+        const sameCurvedFace=sameBody&&pointMatchesCurvedFace(state.origin,tc);
         const near=rayNearTangentCircle(state.origin,state.dir,tc,clearance,sameCurvedFace);
         if(near===null){
           fault=target.id+': '+versionTag+' native '+surfaceLabel+' tangency check was non-finite; measurements withheld.';
@@ -889,6 +946,8 @@ export function installBenchEndpointAudit(doc,scene,idMap,mirrorEndpoints,{
             for(const tc of cTarget.circles){
               // Flat-chord encounters on a circular cap are not curved-arc tangency events.
               if(tc.cap&&hitYUp&&Math.abs(dot(delta(tc.cap.base,hitYUp),tc.cap.u))<=1e-5)continue;
+              // In v40 physical-arc mode, only audit tangency against the curved face actually struck.
+              if(tc.arc&&hitYUp&&!pointMatchesCurvedFace(hitYUp,tc,1e-4))continue;
               const near=rayNearTangentCircle(inRay.origin,inRay.dir,tc,clearance,true);
               if(near===null||near){
                 fault=c.id+': native incident ray struck within 0.01 mm of tangency to a '+surfaceLabel+' surface; measurements withheld.';

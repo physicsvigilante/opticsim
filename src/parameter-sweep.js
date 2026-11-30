@@ -52,8 +52,10 @@ export async function runParameterSweep(bundle,spec,{execute,onSample=async()=>{
   const baseline=await verifyQualifiedBundle(bundle);
   const requests=validateSweep(spec,baseline);
   if(typeof execute!=='function')throw Error('Native execution function is required');
+  const reportLimits=baseline.scene.schemaVersion===OPTICAL_BENCH_V40_VERSION
+    ?Object.freeze({...SWEEP_LIMITS,maxRayDepth:V40_MAX_RAY_DEPTH}):SWEEP_LIMITS;
   const report={format:'opticsim-sweep-report-v1',baselineSceneSha256:baseline.sceneSha256,
-    baselineIntegritySha256:baseline.integritySha256,specification:spec,limits:SWEEP_LIMITS,
+    baselineIntegritySha256:baseline.integritySha256,specification:spec,limits:reportLimits,
     plannedSamples:spec.values.length,samples:[],questionSupport:'not-assessed-by-engine'};
   const baselineState=canonicalJSON(baseline);
   for(const [index,value] of spec.values.entries()){

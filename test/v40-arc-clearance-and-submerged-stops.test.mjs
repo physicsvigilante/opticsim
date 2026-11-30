@@ -92,17 +92,17 @@ test('v40 exact circular-arc-mirror vs non-silvered dielectric: U7-inspired clos
   assert.ok(retHit&&Math.abs(retHit.pointMm.y-pDet.y)<1e-6,
     `Expected return hit y=${pDet.y}, got ${retHit?.pointMm?.y}`);
 
-  // ideal-curved-mirror still keeps its conservative apertureHeight/2 (60 mm) bounding disk against dielectrics:
-  assert.throws(()=>prepareScene(v40Req([
+  // ideal-curved-mirror now uses exact >= 0.01 mm finite-segment clearance against exterior dielectrics (Gate 1 F9):
+  assert.doesNotThrow(()=>prepareScene(v40Req([
     {id:'S1',type:'point-source',parameters:{x:-120,y:0,brightness:0.2},emission:{mode:'single-ray',directionDeg:0}},
     {id:'G1',type:'polygon-dielectric',parameters:{x1:-50,y1:-60,x2:-49,y2:-60,x3:-49,y3:60,x4:-50,y4:60,insideIndex:1.5,outsideIndex:1,partialReflection:false}},
     {id:'M1',type:'ideal-curved-mirror',parameters:{x:0,y:0,normalDeg:180,focalLength:-200,apertureHeight:120}}
-  ])),/Curved mirror bounding disk must lie outside dielectric body/);
-  assert.doesNotThrow(()=>prepareScene(v40Req([
-    {id:'S1',type:'point-source',parameters:{x:-120,y:0,brightness:0.2},emission:{mode:'single-ray',directionDeg:0}},
-    {id:'G1',type:'polygon-dielectric',parameters:{x1:-61.5,y1:-60,x2:-60.5,y2:-60,x3:-60.5,y3:60,x4:-61.5,y4:60,insideIndex:1.5,outsideIndex:1,partialReflection:false}},
-    {id:'M1',type:'ideal-curved-mirror',parameters:{x:0,y:0,normalDeg:180,focalLength:-200,apertureHeight:120}}
   ])));
+  assert.throws(()=>prepareScene(v40Req([
+    {id:'S1',type:'point-source',parameters:{x:-120,y:0,brightness:0.2},emission:{mode:'single-ray',directionDeg:0}},
+    {id:'G1',type:'polygon-dielectric',parameters:{x1:-2,y1:-60,x2:-0.005,y2:-60,x3:-0.005,y3:60,x4:-2,y4:60,insideIndex:1.5,outsideIndex:1,partialReflection:false}},
+    {id:'M1',type:'ideal-curved-mirror',parameters:{x:0,y:0,normalDeg:180,focalLength:-200,apertureHeight:120}}
+  ])),/Ideal curved mirror surface must lie outside dielectric body/);
 });
 
 test('v40 exact circular-arc-mirror clearance matrix across all 5 dielectric bodies, circle-blocker, and flush curved silvering',()=>{
