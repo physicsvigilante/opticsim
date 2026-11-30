@@ -1,0 +1,14 @@
+{
+  "format": "opticsim-gate1-v40-exploration-postfreeze-v1",
+  "historicalFreezeFile": "test/fixtures/detector-hit-transfer-freeze.json",
+  "priorIntegrationFile": "test/fixtures/detector-hit-integration-rebase.json",
+  "auditIssues": [273, 278, 279],
+  "priorHashes": {
+    "src/exploration.js": "eadaec97de4f2a7f4780d40694bc1cce2f5a8798be62ac611097060f043f6f5d"
+  },
+  "replacementHashes": {
+    "src/exploration.js": "164d4ffc7f1d6af85b3c4d3782423779df267971894242ea6f54d5d8fcdde06d"
+  },
+  "kind": "Post-exposure Gate 1 PR 2 hardening (F6 + F7a): schemaVersion === 40 nativeComparisonReadouts adds beam-splitter-interactions at original component index without renumbering existing explore-N IDs, and schemaVersion === 40 explorationContext emits compact v40-only contract metadata while preserving revise|structure|observe, expectedIntegritySha256 + patch grammar, focusedExplorationContext compatibility, and byte-identical legacy v1-v39 behavior. Never reclassified as originally blind detector-transfer evidence.",
+  "boundary": "No native runtime, upstream PhyDemo core, browser UI/app, or historical freeze record modified."
+}

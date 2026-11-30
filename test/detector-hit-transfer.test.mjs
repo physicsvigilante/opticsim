@@ -16,6 +16,7 @@ const integration=JSON.parse(read('test/fixtures/detector-hit-integration-rebase
 const focusedPostFreeze=JSON.parse(read('test/fixtures/focused-exploration-postfreeze.json'));
 const notebookPostFreeze=JSON.parse(read('test/fixtures/portable-notebook-postfreeze-v1.json'));
 const sliceCPostFreeze=JSON.parse(read('test/fixtures/slice-c-hardening-postfreeze-v1.json'));
+const gate1ExplorationPostFreeze=JSON.parse(read('test/fixtures/gate1-v40-exploration-postfreeze-v1.json'));
 // Historical SHA-256 values remain immutable evidence of the earlier R1 run.
 // The NEW parentage milestone intentionally modifies these current production
 // paths, and does not retroactively make the old transfer a newly blind test.
@@ -67,6 +68,12 @@ test('original reserved transfer evidence remains frozen; explicit later parenta
     const audit=JSON.parse(read('test/fixtures/pre-transfer-audit-app-integration.json'));
     assert.equal(endpointFollowup[1],audit.sourceV27ComparisonSha256);
     assert.equal(hash(path),audit.auditComparisonSha256);
+   }else if(path==='src/exploration.js'){
+    assert.equal(gate1ExplorationPostFreeze.historicalFreezeFile,'test/fixtures/detector-hit-transfer-freeze.json');
+    assert.equal(gate1ExplorationPostFreeze.priorIntegrationFile,'test/fixtures/detector-hit-integration-rebase.json');
+    assert.equal(endpointFollowup[1],gate1ExplorationPostFreeze.priorHashes[path]);
+    assert.equal(hash(path),gate1ExplorationPostFreeze.replacementHashes[path]);
+    assert.notEqual(hash(path),expected,'Do not relabel the old reserve test as newly blind: '+path);
    }else assert.equal(hash(path),endpointFollowup[1]);
   }else if(integration.changedAfterReservedExecution.includes(path)){
    assert.equal(integration.baselineCommit,freeze.baseline);
